@@ -27,7 +27,6 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       WORKFLOWS: >-
         company-brief.yml
-        db-backup.yml
         pdf-reminder.yml
         prepare-week-pdfs.yml
         tri-model-daily.yml
