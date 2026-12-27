@@ -43,8 +43,10 @@ and Gmail credentials for the email sends.
 | `pdf-reminder.yml` | Thu 03:00 | Reminder email if PDF uploads are still pending |
 | `company-brief.yml` | Thu 06:00 | Unified weekly Company Brief email (BI + Science + Grant + Regulatory) |
 | `weekly-digest.yml` | Manual only | Standalone Science digest (folded into the Company Brief) |
-| `db-backup.yml` | Daily 04:00 | `pg_dump` of the production DB, uploaded as a 30-day artifact |
 | `test.yml` | Push to main / PRs | pytest suite on Python 3.11 |
+
+The production database is backed up nightly on the server, not from this repo:
+this repo is public, so anything a workflow uploads can be downloaded by anyone.
 
 Any failed run opens a GitHub issue titled `[workflow-failure] ...` in this
 repo, in addition to the step summary.

@@ -11,7 +11,6 @@
 # Mirrors .github/workflows/:
 #   test.yml              -> test               (MRs + pushes to main)
 #   tri-model-daily.yml   -> tri-model-daily    (schedule + SIE_JOB)
-#   db-backup.yml         -> db-backup          (schedule + SIE_JOB)
 #   company-brief.yml     -> company-brief      (schedule + SIE_JOB)
 #   prepare-week-pdfs.yml -> prepare-week-pdfs  (schedule + SIE_JOB)
 #   pdf-reminder.yml      -> pdf-reminder       (schedule + SIE_JOB)
@@ -190,96 +189,6 @@ tri-model-daily:
       python3 -u sync_to_linkedin.py < /dev/null
       REMOTE
       } | sie_ssh bash -s || echo "WARNING: LinkedIn Manager sync failed (non-fatal, as on GitHub)"
-
-# =============================================================================
-# db-backup  (mirrors db-backup.yml; cron "0 4 * * *" UTC)
-# One of the only off-server copies of the shared sie-ai database. Stricter
-# than GitHub: the dump is checked again on the runner (gzip integrity, pg_dump's
-# completion footer, minimum size, checksum matches the host's copy), the job
-# retries on transient failures, and the artifact is Developer-only.
-# =============================================================================
-db-backup:
-  extends: .remote
-  timeout: 30m
-  environment: { name: ai-host/db-backup, action: access }
-  resource_group: science-agent-db-backup   # the host temp path is fixed
-  retry:
-    max: 2
-    when: [always]
-  variables:
-    GIT_STRATEGY: none
-    SIE_BACKUP_MIN_BYTES: "1048576"   # uncompressed; today's dump is ~38 MB gzipped
-  rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $SIE_SCHEDULE == "db-backup"
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE =~ /^(web|api)$/ && $SIE_JOB == "db-backup"
-  script:
-    - apk add --no-cache gzip coreutils >/dev/null
-    - |
-      set -o pipefail
-      STAMP=$(date -u +%F)
-      OUT="db-backup-$STAMP.sql.gz"
-      # Remote part verbatim from db-backup.yml (quoted heredoc: runs as-is on the host).
-      sie_ssh bash -s <<'REMOTE'
-      set -e
-      set -o pipefail
-
-      DBURL="postgresql://sie-ai:postgres@localhost:5432/sie-ai"
-      OUT=/tmp/sie-ai-db-backup.sql.gz
-
-      # publication_embeddings' pgvector data can't be COPYed by the serving
-      # container and is a regenerable cache; its schema is still captured.
-      DUMP_ARGS="--no-owner --no-privileges --exclude-table-data=publication_embeddings"
-
-      # The sie-ai DB is whichever container PUBLISHES host port 5432 (the host
-      # has other Postgres containers). Dump from inside it; fall back to a host
-      # pg_dump if the DB is native.
-      PG_CID=$(docker ps --format '{{.Names}}|{{.Ports}}' 2>/dev/null \
-                 | awk -F'|' '$2 ~ /5432->5432/ {print $1; exit}')
-
-      if [ -n "$PG_CID" ]; then
-        echo "Dumping via Postgres container publishing :5432 -> $PG_CID"
-        docker exec "$PG_CID" pg_dump $DUMP_ARGS "$DBURL" | gzip > "$OUT"
-      elif command -v pg_dump >/dev/null 2>&1; then
-        echo "Dumping via host pg_dump"
-        pg_dump $DUMP_ARGS "$DBURL" | gzip > "$OUT"
-      else
-        PGD=$(ls /usr/lib/postgresql/*/bin/pg_dump 2>/dev/null | sort -V | tail -1)
-        if [ -z "$PGD" ]; then
-          echo "ERROR: no pg_dump available (no Postgres container, no host client)" >&2
-          exit 1
-        fi
-        echo "Dumping via $PGD"
-        "$PGD" $DUMP_ARGS "$DBURL" | gzip > "$OUT"
-      fi
-
-      # Guard against a silent/empty dump.
-      if [ ! -s "$OUT" ] || [ "$(gzip -dc "$OUT" | head -c 1 | wc -c)" -eq 0 ]; then
-        echo "ERROR: backup is empty" >&2; exit 1
-      fi
-      ls -lh "$OUT"
-      REMOTE
-      REMOTE_SUM=$(sie_ssh sha256sum /tmp/sie-ai-db-backup.sql.gz | cut -d' ' -f1)
-      scp -i ~/.ssh/deploy_key -o BatchMode=yes -o StrictHostKeyChecking=yes \
-        "$EC2_USER@$EC2_HOST:/tmp/sie-ai-db-backup.sql.gz" "$OUT"
-      sie_ssh rm -f /tmp/sie-ai-db-backup.sql.gz
-
-      # Verify on the runner. Every check fails the job (and so the alert).
-      fail() { echo "ERROR: db backup $OUT: $*" >&2; exit 1; }
-      [ -s "$OUT" ] || fail "file missing or empty"
-      LOCAL_SUM=$(sha256sum "$OUT" | cut -d' ' -f1)
-      [ "$LOCAL_SUM" = "$REMOTE_SUM" ] || fail "checksum mismatch after copy"
-      gzip -t "$OUT" || fail "gzip stream is corrupt"
-      BYTES=$(gzip -dc "$OUT" | wc -c)
-      [ "$BYTES" -ge "$SIE_BACKUP_MIN_BYTES" ] || fail "only $BYTES bytes uncompressed (< $SIE_BACKUP_MIN_BYTES)"
-      FOOTER=$(gzip -dc "$OUT" | tail -n 20)
-      case "$FOOTER" in *"PostgreSQL database dump complete"*) ;; *) fail "no pg_dump completion footer (truncated dump?)";; esac
-      echo "OK: $OUT $(du -h "$OUT" | cut -f1) gz, $BYTES bytes uncompressed, sha256 $LOCAL_SUM"
-  artifacts:
-    name: "db-backup-$CI_JOB_ID"
-    when: on_success
-    expire_in: 30 days
-    access: developer          # the project is public: never let anonymous users download the DB
-    paths: [db-backup-*.sql.gz]
 
 # =============================================================================
 # company-brief  (mirrors company-brief.yml; cron "0 6 * * 4" UTC)
